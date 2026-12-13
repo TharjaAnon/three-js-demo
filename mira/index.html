@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Mira Movement Demo</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #87ceeb; font-family: system-ui, Arial, sans-serif; touch-action: none; }
+  canvas { display: block; }
+  #hud { position: absolute; top: 10px; left: 10px; color: #fff; background: rgba(0,0,0,.45); padding: 8px 12px; border-radius: 8px; font-size: 13px; line-height: 1.45; pointer-events: none; z-index: 10; }
+  #hud b { color: #ffe08a; }
+  #status { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); color: #fff; background: rgba(0,0,0,.5); padding: 10px 16px; border-radius: 8px; z-index: 20; }
+  #status.hidden { display: none; }
+  #joy { position: absolute; left: 24px; bottom: 24px; width: 130px; height: 130px; border-radius: 50%; background: rgba(255,255,255,.15); border: 2px solid rgba(255,255,255,.4); z-index: 10; display: none; }
+  #knob { position: absolute; width: 56px; height: 56px; border-radius: 50%; background: rgba(255,255,255,.55); left: 37px; top: 37px; pointer-events: none; }
+  #jump { position: absolute; right: 28px; bottom: 40px; width: 84px; height: 84px; border-radius: 50%; background: rgba(255,120,170,.75); border: 3px solid #fff; color: #fff; font-weight: 700; display: none; align-items: center; justify-content: center; z-index: 10; user-select: none; }
+  body.touch #joy, body.touch #jump { display: flex; }
+  body.touch #jump { display: flex; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <b>WASD</b> move &nbsp; <b>Shift</b> sprint &nbsp; <b>Space</b> jump (hold = higher)<br>
+  <b>Drag</b> or click for mouse look &nbsp;|&nbsp; Mobile: left stick move, right side look, JUMP
+  <div id="dbg"></div>
+</div>
+<div id="status">Loading Mira…</div>
+<div id="joy"><div id="knob"></div></div>
+<div id="jump">JUMP</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.6.1/lib/three-vrm.module.js"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+// ---------- tunables (recreated by observation) ----------
+const RUN_SPEED = 5.5;
+const SPRINT_SPEED = 8.4;
+const GROUND_ACCEL = 40;     // snappy
+const AIR_ACCEL = 8;         // looser
+const GROUND_DECEL = 30;
+const JUMP_SPEED = 10.4;
+const GRAVITY = 30;
+const JUMP_CUT = 0.45;       // fraction of upward velocity kept when Space released while rising
+const TURN_RATE = 14;
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd3f0);
+scene.fog = new THREE.Fog(0x9fd3f0, 40, 140);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 400);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x6b8f5a, 1.6));
+const sun = new THREE.DirectionalLight(0xfff4e0, 2.2);
+sun.position.set(6, 14, 8);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 50 });
+scene.add(sun, sun.target);
+
+// flat ground with a grid texture (original, generated)
+function gridTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#7fb069'; g.fillRect(0, 0, 256, 256);
+  g.fillStyle = '#76a561'; g.fillRect(0, 0, 128, 128); g.fillRect(128, 128, 128, 128);
+  g.strokeStyle = 'rgba(255,255,255,.25)'; g.lineWidth = 3;
+  g.strokeRect(0, 0, 256, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(80, 80);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ map: gridTexture(), roughness: 1 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// a few marker posts so movement is easy to read
+const postMat = new THREE.MeshStandardMaterial({ color: 0xd9a066 });
+for (let i = 0; i < 12; i++) {
+  const a = i / 12 * Math.PI * 2;
+  const p = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 2.2, 10), postMat);
+  p.position.set(Math.cos(a) * 12, 1.1, Math.sin(a) * 12);
+  p.castShadow = true; scene.add(p);
+}
+
+// ---------- input ----------
+const keys = new Set();
+const input = { x: 0, y: 0, sprint: false, jumpHeld: false, jumpPressed: false, jumpReleased: false };
+addEventListener('keydown', e => {
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  if (e.code === 'Space' && !e.repeat) input.jumpPressed = true;
+  keys.add(e.code);
+});
+addEventListener('keyup', e => {
+  if (e.code === 'Space') input.jumpReleased = true;
+  keys.delete(e.code);
+});
+addEventListener('blur', () => keys.clear());
+
+// camera orbit
+const cam = { yaw: 0, pitch: 0.25, dist: 4.2 };
+function orbit(dx, dy) {
+  cam.yaw -= dx * 0.0045;
+  cam.pitch = THREE.MathUtils.clamp(cam.pitch + dy * 0.0035, -0.6, 1.2);
+}
+// mouse: drag to orbit, or click for pointer lock
+let dragging = false, lastX = 0, lastY = 0, downX = 0, downY = 0;
+const canvas = renderer.domElement;
+canvas.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch') return;
+  dragging = true; lastX = downX = e.clientX; lastY = downY = e.clientY;
+});
+addEventListener('pointermove', e => {
+  if (document.pointerLockElement === canvas) { orbit(e.movementX, e.movementY); return; }
+  if (dragging && e.pointerType !== 'touch') { orbit(e.clientX - lastX, e.clientY - lastY); lastX = e.clientX; lastY = e.clientY; }
+});
+addEventListener('pointerup', e => {
+  if (dragging && Math.hypot(e.clientX - downX, e.clientY - downY) < 4 && document.pointerLockElement !== canvas) {
+    canvas.requestPointerLock?.();
+  }
+  dragging = false;
+});
+
+// touch: left stick, right-side look, jump button
+if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch');
+const joy = document.getElementById('joy'), knob = document.getElementById('knob');
+const joyState = { id: null, cx: 0, cy: 0, x: 0, y: 0 };
+const look = { id: null, x: 0, y: 0 };
+joy.addEventListener('touchstart', e => {
+  const t = e.changedTouches[0]; const r = joy.getBoundingClientRect();
+  joyState.id = t.identifier; joyState.cx = r.left + r.width / 2; joyState.cy = r.top + r.height / 2;
+  document.body.classList.add('touch'); e.preventDefault();
+}, { passive: false });
+canvas.addEventListener('touchstart', e => {
+  for (const t of e.changedTouches) {
+    if (t.clientX > innerWidth / 2 && look.id === null) { look.id = t.identifier; look.x = t.clientX; look.y = t.clientY; document.body.classList.add('touch'); }
+  }
+}, { passive: false });
+addEventListener('touchmove', e => {
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyState.id) {
+      let dx = (t.clientX - joyState.cx) / 55, dy = (t.clientY - joyState.cy) / 55;
+      const l = Math.hypot(dx, dy); if (l > 1) { dx /= l; dy /= l; }
+      joyState.x = dx; joyState.y = dy;
+      knob.style.transform = 'translate(' + dx * 37 + 'px,' + dy * 37 + 'px)';
+    } else if (t.identifier === look.id) {
+      orbit((t.clientX - look.x) * 1.6, (t.clientY - look.y) * 1.6); look.x = t.clientX; look.y = t.clientY;
+    }
+  }
+  e.preventDefault();
+}, { passive: false });
+addEventListener('touchend', e => {
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyState.id) { joyState.id = null; joyState.x = joyState.y = 0; knob.style.transform = ''; }
+    if (t.identifier === look.id) look.id = null;
+  }
+});
+const jumpBtn = document.getElementById('jump');
+let touchJump = false, touchJumpPressed = false, touchJumpReleased = false;
+jumpBtn.addEventListener('touchstart', e => { touchJump = true; touchJumpPressed = true; e.preventDefault(); }, { passive: false });
+jumpBtn.addEventListener('touchend', e => { touchJump = false; touchJumpReleased = true; e.preventDefault(); }, { passive: false });
+
+// gamepads (left stick)
+function padAxes() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const p of pads) if (p) {
+    const x = Math.abs(p.axes[0]) > 0.15 ? p.axes[0] : 0, y = Math.abs(p.axes[1]) > 0.15 ? p.axes[1] : 0;
+    if (p.buttons[0]?.pressed && !padJumpPrev) touchJumpPressed = true;
+    if (!p.buttons[0]?.pressed && padJumpPrev) touchJumpReleased = true;
+    padJumpPrev = !!p.buttons[0]?.pressed; touchJump = touchJump || padJumpPrev;
+    if (!padJumpPrev) touchJump = false;
+    return { x, y, sprint: !!(p.buttons[10]?.pressed || p.buttons[7]?.value > 0.5) };
+  }
+  return { x: 0, y: 0, sprint: false };
+}
+let padJumpPrev = false;
+
+// ---------- character state ----------
+const player = {
+  pos: new THREE.Vector3(0, 0, 0),
+  vel: new THREE.Vector3(),
+  vy: 0,
+  grounded: true,
+  facing: Math.PI,     // yaw; model forward is +Z after VRM0 fix, PI => faces camera at start? see below
+  speed: 0,
+  sprinting: false,
+  airTime: 0,
+};
+// Start facing the camera: camera sits at +Z of player when yaw=0, so facing +Z (yaw 0) shows the face.
+player.facing = Math.PI; // start with back to camera
+
+let vrm = null;
+const charRoot = new THREE.Group();
+const status = document.getElementById('status');
+const loader = new GLTFLoader();
+loader.register(parser => new VRMLoaderPlugin(parser));
+loader.load('./mira.vrm', gltf => {
+  vrm = gltf.userData.vrm;
+  VRMUtils.removeUnnecessaryVertices(gltf.scene);
+  VRMUtils.combineSkeletons(gltf.scene);
+  VRMUtils.rotateVRM0(vrm);           // VRM 0.x faces -Z; rotate so it faces +Z
+  vrm.scene.traverse(o => { o.frustumCulled = false; if (o.isMesh) { o.castShadow = true; } });
+  // This model's origin sits at the hips, so lift it so the soles rest on y = 0 (measured visually + from the ankle bone).
+  vrm.scene.position.y = 0.9;
+  charRoot.add(vrm.scene); scene.add(charRoot); // rotateVRM0 turns vrm.scene by PI; facing goes on the wrapper
+  status.classList.add('hidden');
+  window.__miraReady = true;
+}, p => {
+  if (p.total) status.textContent = 'Loading Mira… ' + Math.round(p.loaded / p.total * 100) + '%';
+}, err => {
+  console.error('VRM load failed', err);
+  status.textContent = 'Failed to load mira.vrm';
+});
+
+// ---------- procedural animation ----------
+const B = {};
+function bone(name) { return vrm.humanoid.getNormalizedBoneNode(name); }
+const BONES = ['hips','spine','chest','neck','head','leftUpperArm','leftLowerArm','rightUpperArm','rightLowerArm',
+  'leftUpperLeg','leftLowerLeg','leftFoot','rightUpperLeg','rightLowerLeg','rightFoot'];
+const pose = {}; // name -> [x,y,z] target euler
+function setPose(name, x = 0, y = 0, z = 0) { pose[name] = [x, y, z]; }
+
+let animT = 0, runBlend = 0, airBlend = 0, sprintBlend = 0;
+function animateCharacter(dt) {
+  if (!vrm) return;
+  for (const n of BONES) if (!B[n]) B[n] = bone(n);
+  const speedN = THREE.MathUtils.clamp(player.speed / RUN_SPEED, 0, 1.6);
+  const moving = player.grounded && player.speed > 0.3;
+  runBlend += ((moving ? 1 : 0) - runBlend) * Math.min(1, dt * 10);
+  sprintBlend += ((player.sprinting && moving ? 1 : 0) - sprintBlend) * Math.min(1, dt * 8);
+  airBlend += ((!player.grounded ? 1 : 0) - airBlend) * Math.min(1, dt * 12);
+
+  const cadence = 7.5 + sprintBlend * 3.0 + Math.max(0, speedN - 1) * 1.5;
+  animT += dt * (moving ? cadence : 1.6);
+  const t = performance.now() / 1000;
+
+  // idle breathing
+  const breath = Math.sin(t * 1.6);
+  const idle = {
+    spine: [0.02 * breath, 0, 0],
+    leftUpperArm: [0, 0, 1.25 - 0.03 * breath],
+    rightUpperArm: [0, 0, -1.25 + 0.03 * breath],
+    leftLowerArm: [0, -0.15, -0.1],
+    rightLowerArm: [0, 0.15, 0.1],
+  };
+
+  // run / sprint cycle: swing legs and arms in opposition
+  const s = Math.sin(animT), c = Math.cos(animT);
+  const amp = 0.65 + sprintBlend * 0.35;
+  const armDown = 1.15;
+  const lean = 0.08 + sprintBlend * 0.22 + Math.max(0, speedN - 1) * 0.05;
+  const run = {
+    hips: [0, s * 0.12, 0],
+    spine: [lean, -s * 0.1, 0],
+    chest: [lean * 0.5, -s * 0.06, 0],
+    leftUpperLeg: [-s * amp, 0, 0.03],
+    rightUpperLeg: [s * amp, 0, -0.03],
+    leftLowerLeg: [Math.max(0, Math.cos(animT)) * 1.1 * (0.8 + sprintBlend * 0.4) + 0.1, 0, 0],
+    rightLowerLeg: [Math.max(0, -Math.cos(animT)) * 1.1 * (0.8 + sprintBlend * 0.4) + 0.1, 0, 0],
+    leftFoot: [s * 0.25, 0, 0],
+    rightFoot: [-s * 0.25, 0, 0],
+    leftUpperArm: [s * amp * (0.8 + sprintBlend * 0.3), 0, armDown],
+    rightUpperArm: [-s * amp * (0.8 + sprintBlend * 0.3), 0, -armDown],
+    leftLowerArm: [0, -(0.6 + sprintBlend * 0.6), -0.1],
+    rightLowerArm: [0, 0.6 + sprintBlend * 0.6, 0.1],
+  };
+
+  // air: jump (rising) tucked, fall spread
+  const rising = player.vy > 0.5;
+  const air = rising ? {
+    spine: [0.1, 0, 0],
+    leftUpperLeg: [-0.7, 0, 0.05], rightUpperLeg: [-0.2, 0, -0.05],
+    leftLowerLeg: [1.0, 0, 0], rightLowerLeg: [0.5, 0, 0],
+    leftUpperArm: [-0.6, 0, 0.6], rightUpperArm: [-0.6, 0, -0.6],
+    leftLowerArm: [0, -0.4, 0], rightLowerArm: [0, 0.4, 0],
+  } : {
+    spine: [-0.05, 0, 0],
+    leftUpperLeg: [0.25, 0, 0.08], rightUpperLeg: [-0.3, 0, -0.08],
+    leftLowerLeg: [0.5, 0, 0], rightLowerLeg: [0.3, 0, 0],
+    leftUpperArm: [0, 0, 0.35], rightUpperArm: [0, 0, -0.35],
+    leftLowerArm: [0, -0.2, 0], rightLowerArm: [0, 0.2, 0],
+  };
+
+  for (const n of BONES) {
+    const b = B[n]; if (!b) continue;
+    const i = idle[n] || [0, 0, 0], r = run[n] || (n.includes('UpperArm') ? i : [0, 0, 0]), a = air[n] || (n.includes('UpperArm') ? i : [0, 0, 0]);
+    const tgt = [0, 1, 2].map(k => {
+      const ground = i[k] + (r[k] - i[k]) * runBlend;
+      return ground + (a[k] - ground) * airBlend;
+    });
+    const k = Math.min(1, dt * 18);
+    b.rotation.x += (tgt[0] - b.rotation.x) * k;
+    b.rotation.y += (tgt[1] - b.rotation.y) * k;
+    b.rotation.z += (tgt[2] - b.rotation.z) * k;
+  }
+  // vertical bob while running
+  const bob = moving ? Math.abs(c) * 0.05 * (1 + sprintBlend * 0.5) * runBlend : breath * 0.005;
+  if (B.hips) B.hips.position.y = bobBase + bob;
+}
+
+// ---------- movement ----------
+const tmp = new THREE.Vector3();
+let jumpHeldPrev = false;
+let bobBase = 0;
+
+function updateMovement(dt) {
+  const pad = padAxes();
+  let ix = 0, iz = 0;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) iz += 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) iz -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) ix += 1;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) ix -= 1;
+  ix += joyState.x + pad.x;
+  iz += -joyState.y - pad.y;
+  const mag = Math.min(1, Math.hypot(ix, iz));
+  const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight') || pad.sprint || mag > 0.97 && joyState.id !== null;
+  const jumpHeld = keys.has('Space') || touchJump;
+  if (touchJumpPressed) { input.jumpPressed = true; touchJumpPressed = false; }
+  if (touchJumpReleased) { input.jumpReleased = true; touchJumpReleased = false; }
+
+  // camera-relative direction: camera looks along (-sin yaw, 0, -cos yaw)
+  const fwd = new THREE.Vector3(-Math.sin(cam.yaw), 0, -Math.cos(cam.yaw));
+  const right = new THREE.Vector3(Math.cos(cam.yaw), 0, -Math.sin(cam.yaw));
+  const dir = new THREE.Vector3();
+  if (mag > 0.01) dir.copy(fwd).multiplyScalar(iz).addScaledVector(right, ix).normalize();
+
+  const targetSpeed = (sprint ? SPRINT_SPEED : RUN_SPEED) * mag;
+  player.sprinting = sprint && mag > 0.01;
+  const desired = dir.multiplyScalar(targetSpeed);
+
+  const horiz = new THREE.Vector3(player.vel.x, 0, player.vel.z);
+  let rate;
+  if (player.grounded) rate = mag > 0.01 ? GROUND_ACCEL : GROUND_DECEL;
+  else rate = AIR_ACCEL;
+  const delta = desired.sub(horiz);
+  const maxStep = rate * dt;
+  if (delta.length() > maxStep) delta.setLength(maxStep);
+  horiz.add(delta);
+  player.vel.x = horiz.x; player.vel.z = horiz.z;
+
+  // jump
+  if (input.jumpPressed && player.grounded) {
+    player.vy = JUMP_SPEED;
+    player.grounded = false;
+  }
+  // variable jump height
+  if ((input.jumpReleased || (!jumpHeld && jumpHeldPrev)) && !player.grounded && player.vy > 0) {
+    player.vy *= JUMP_CUT;
+  }
+  input.jumpPressed = false; input.jumpReleased = false;
+  jumpHeldPrev = jumpHeld;
+
+  if (!player.grounded) player.vy -= GRAVITY * dt;
+
+  player.pos.x += player.vel.x * dt;
+  player.pos.z += player.vel.z * dt;
+  player.pos.y += player.vy * dt;
+  if (player.pos.y <= 0) {
+    player.pos.y = 0; player.vy = 0; player.grounded = true; player.airTime = 0;
+  } else {
+    player.airTime += dt;
+  }
+
+  player.speed = Math.hypot(player.vel.x, player.vel.z);
+
+  // face direction of travel
+  if (player.speed > 0.3) {
+    const target = Math.atan2(player.vel.x, player.vel.z); // model forward = +Z
+    let d = target - player.facing;
+    d = Math.atan2(Math.sin(d), Math.cos(d));
+    player.facing += d * Math.min(1, dt * TURN_RATE);
+  }
+
+  if (vrm) {
+    charRoot.position.copy(player.pos);
+    charRoot.rotation.y = player.facing;
+  }
+}
+
+// ---------- camera follow ----------
+const camTarget = new THREE.Vector3();
+const camPos = new THREE.Vector3(0, 2, 4);
+function updateCamera(dt) {
+  camTarget.set(player.pos.x, player.pos.y + 1.35, player.pos.z);
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const desired = new THREE.Vector3(
+    camTarget.x + Math.sin(cam.yaw) * cam.dist * cp,
+    camTarget.y + cam.dist * sp + 0.3,
+    camTarget.z + Math.cos(cam.yaw) * cam.dist * cp,
+  );
+  desired.y = Math.max(desired.y, 0.25);
+  camPos.lerp(desired, Math.min(1, dt * 14));
+  camera.position.copy(camPos);
+  camera.lookAt(camTarget);
+}
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+const dbg = document.getElementById('dbg');
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 1 / 20);
+  updateMovement(dt);
+  animateCharacter(dt);
+  updateCamera(dt);
+  if (vrm) {
+    if (!bobBase && B.hips) bobBase = B.hips.position.y;
+    sun.position.set(player.pos.x + 6, 14, player.pos.z + 8);
+    sun.target.position.copy(player.pos);
+    vrm.update(dt);
+  }
+  renderer.render(scene, camera);
+  dbg.textContent = 'speed ' + player.speed.toFixed(2) + (player.sprinting ? ' (sprint)' : '') + '  ' + (player.grounded ? 'ground' : 'air') +
+    '  pos ' + player.pos.x.toFixed(1) + ', ' + player.pos.y.toFixed(1) + ', ' + player.pos.z.toFixed(1);
+}
+frame();
+
+window.__mira = { player, cam, get vrm() { return vrm; } };
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
