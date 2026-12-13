@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Waifu Milf Prototype - Mobile Controls</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #111; font-family: Arial, sans-serif; touch-action: none; }
+        #info { position: absolute; top: 10px; left: 10px; color: white; background: rgba(0,0,0,0.5); padding: 8px 12px; border-radius: 6px; font-size: 14px; z-index: 10; pointer-events: none; }
+        #joystick-zone { position: absolute; left: 20px; bottom: 20px; width: 140px; height: 140px; background: rgba(255,255,255,0.1); border-radius: 50%; border: 2px solid rgba(255,255,255,0.3); z-index: 10; }
+        #joystick { position: absolute; width: 60px; height: 60px; background: rgba(255,255,255,0.5); border-radius: 50%; top: 40px; left: 40px; pointer-events: none; }
+        #jump-btn { position: absolute; right: 30px; bottom: 40px; width: 80px; height: 80px; background: rgba(255,105,180,0.7); border-radius: 50%; border: 3px solid white; color: white; font-size: 16px; font-weight: bold; display: flex; align-items: center; justify-content: center; z-index: 10; user-select: none; }
+        #look-zone { position: absolute; top: 0; right: 0; width: 50%; height: 100%; z-index: 5; }
+    </style>
+</head>
+<body>
+    <div id="info">Mobile: Left joystick = move | Right drag = look | Jump button</div>
+    <div id="joystick-zone"><div id="joystick"></div></div>
+    <div id="jump-btn">JUMP</div>
+    <div id="look-zone"></div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.169.0/build/three.module.js"
+        }
+    }
+    </script>
+    <script type="module">
+        import * as THREE from 'three';
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87ceeb);
+        scene.fog = new THREE.Fog(0x87ceeb, 20, 60);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(10, 15, 10);
+        dirLight.castShadow = true;
+        scene.add(dirLight);
+
+        const ground = new THREE.Mesh(
+            new THREE.PlaneGeometry(100, 100),
+            new THREE.MeshStandardMaterial({ color: 0x228b22 })
+        );
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        // Character (same stylized milf)
+        const character = new THREE.Group();
+        scene.add(character);
+
+        const skinMat = new THREE.MeshStandardMaterial({ color: 0xffccbc });
+        const hairMat = new THREE.MeshStandardMaterial({ color: 0x5c3317 });
+        const dressMat = new THREE.MeshStandardMaterial({ color: 0xff4081 });
+
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.35, 32, 32), skinMat);
+        head.position.y = 2.1; head.castShadow = true; character.add(head);
+
+        const hair = new THREE.Mesh(new THREE.SphereGeometry(0.4, 32, 32), hairMat);
+        hair.position.y = 2.15; hair.scale.set(1.1, 1.2, 1.1); character.add(hair);
+
+        const torso = new THREE.Mesh(new THREE.SphereGeometry(0.42, 32, 32), skinMat);
+        torso.position.y = 1.4; torso.scale.set(1, 1.5, 0.9); torso.castShadow = true; character.add(torso);
+
+        const bust = new THREE.Mesh(new THREE.SphereGeometry(0.25, 16, 16), skinMat);
+        bust.position.set(0, 1.55, 0.25); character.add(bust);
+
+        const hips = new THREE.Mesh(new THREE.SphereGeometry(0.5, 32, 32), skinMat);
+        hips.position.y = 0.85; hips.scale.set(1.15, 0.8, 1); hips.castShadow = true; character.add(hips);
+
+        const dress = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.85, 1.1, 32), dressMat);
+        dress.position.y = 0.9; dress.castShadow = true; character.add(dress);
+
+        function createArm(x) {
+            const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.75, 12), skinMat);
+            arm.position.set(x, 1.45, 0);
+            arm.rotation.z = x > 0 ? -0.3 : 0.3;
+            arm.castShadow = true;
+            return arm;
+        }
+        character.add(createArm(-0.55));
+        character.add(createArm(0.55));
+
+        function createLeg(x) {
+            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.9, 12), skinMat);
+            leg.position.set(x, 0.15, 0);
+            leg.castShadow = true;
+            return leg;
+        }
+        character.add(createLeg(-0.22));
+        character.add(createLeg(0.22));
+
+        const eyeMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
+        const leftEye = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), eyeMat);
+        leftEye.position.set(-0.13, 2.15, 0.3); character.add(leftEye);
+        const rightEye = leftEye.clone(); rightEye.position.x = 0.13; character.add(rightEye);
+
+        const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.03, 0.02), new THREE.MeshStandardMaterial({ color: 0xff6b8a }));
+        mouth.position.set(0, 1.95, 0.32); character.add(mouth);
+
+        // Camera setup
+        camera.position.set(0, 2.5, 5);
+        let yaw = 0;
+        let pitch = -0.2;
+
+        // Joystick state
+        let joyActive = false;
+        let joyX = 0, joyY = 0;
+        const joystickZone = document.getElementById('joystick-zone');
+        const joystick = document.getElementById('joystick');
+        const lookZone = document.getElementById('look-zone');
+        const jumpBtn = document.getElementById('jump-btn');
+
+        let jumpPressed = false;
+
+        // Joystick touch
+        joystickZone.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            joyActive = true;
+            updateJoystick(e.touches[0]);
+        });
+        joystickZone.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            if (joyActive) updateJoystick(e.touches[0]);
+        });
+        joystickZone.addEventListener('touchend', () => {
+            joyActive = false;
+            joyX = 0; joyY = 0;
+            joystick.style.transform = 'translate(0px, 0px)';
+        });
+
+        function updateJoystick(touch) {
+            const rect = joystickZone.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const centerY = rect.top + rect.height / 2;
+            let dx = touch.clientX - centerX;
+            let dy = touch.clientY - centerY;
+            const maxDist = 50;
+            const dist = Math.min(Math.sqrt(dx*dx + dy*dy), maxDist);
+            const angle = Math.atan2(dy, dx);
+            dx = Math.cos(angle) * dist;
+            dy = Math.sin(angle) * dist;
+            joystick.style.transform = `translate(${dx}px, ${dy}px)`;
+            joyX = dx / maxDist;
+            joyY = -dy / maxDist; // invert Y
+        }
+
+        // Look (right side drag)
+        let lookTouchId = null;
+        let lastLookX = 0, lastLookY = 0;
+        lookZone.addEventListener('touchstart', (e) => {
+            if (e.touches.length > 0) {
+                lookTouchId = e.touches[0].identifier;
+                lastLookX = e.touches[0].clientX;
+                lastLookY = e.touches[0].clientY;
+            }
+        });
+        lookZone.addEventListener('touchmove', (e) => {
+            for (let t of e.touches) {
+                if (t.identifier === lookTouchId) {
+                    const dx = t.clientX - lastLookX;
+                    const dy = t.clientY - lastLookY;
+                    yaw -= dx * 0.005;
+                    pitch -= dy * 0.005;
+                    pitch = Math.max(-Math.PI/2 + 0.1, Math.min(Math.PI/2 - 0.1, pitch));
+                    lastLookX = t.clientX;
+                    lastLookY = t.clientY;
+                }
+            }
+        });
+        lookZone.addEventListener('touchend', (e) => {
+            for (let t of e.changedTouches) {
+                if (t.identifier === lookTouchId) lookTouchId = null;
+            }
+        });
+
+        // Jump button
+        jumpBtn.addEventListener('touchstart', (e) => { e.preventDefault(); jumpPressed = true; });
+        jumpBtn.addEventListener('touchend', () => { jumpPressed = false; });
+
+        // Keyboard fallback
+        const keys = { w:false, a:false, s:false, d:false, space:false };
+        document.addEventListener('keydown', e => {
+            if (e.code === 'KeyW') keys.w = true;
+            if (e.code === 'KeyA') keys.a = true;
+            if (e.code === 'KeyS') keys.s = true;
+            if (e.code === 'KeyD') keys.d = true;
+            if (e.code === 'Space') keys.space = true;
+        });
+        document.addEventListener('keyup', e => {
+            if (e.code === 'KeyW') keys.w = false;
+            if (e.code === 'KeyA') keys.a = false;
+            if (e.code === 'KeyS') keys.s = false;
+            if (e.code === 'KeyD') keys.d = false;
+            if (e.code === 'Space') keys.space = false;
+        });
+
+        let velocityY = 0;
+        const speed = 5;
+        const gravity = 18;
+        const jumpForce = 7;
+
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = Math.min(clock.getDelta(), 0.1);
+
+            // Combine joystick + keyboard input
+            let inputX = joyX;
+            let inputY = joyY;
+            if (keys.w) inputY += 1;
+            if (keys.s) inputY -= 1;
+            if (keys.a) inputX -= 1;
+            if (keys.d) inputX += 1;
+            const len = Math.sqrt(inputX*inputX + inputY*inputY);
+            if (len > 1) { inputX /= len; inputY /= len; }
+
+            // Movement relative to camera yaw
+            if (inputX !== 0 || inputY !== 0) {
+                const moveDir = new THREE.Vector3(
+                    Math.sin(yaw) * inputY + Math.cos(yaw) * inputX,
+                    0,
+                    Math.cos(yaw) * inputY - Math.sin(yaw) * inputX
+                );
+                moveDir.normalize().multiplyScalar(speed * delta);
+                character.position.add(moveDir);
+                character.rotation.y = yaw;
+            }
+
+            // Jump
+            if ((jumpPressed || keys.space) && character.position.y <= 0.01) {
+                velocityY = jumpForce;
+            }
+            velocityY -= gravity * delta;
+            character.position.y += velocityY * delta;
+            if (character.position.y < 0) {
+                character.position.y = 0;
+                velocityY = 0;
+            }
+
+            // Camera follow with look angles
+            const camDistance = 5;
+            const camHeight = 1.8;
+            camera.position.x = character.position.x - Math.sin(yaw) * camDistance * Math.cos(pitch);
+            camera.position.y = character.position.y + camHeight + Math.sin(pitch) * 2;
+            camera.position.z = character.position.z - Math.cos(yaw) * camDistance * Math.cos(pitch);
+            camera.lookAt(character.position.x, character.position.y + 1.5, character.position.z);
+
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
